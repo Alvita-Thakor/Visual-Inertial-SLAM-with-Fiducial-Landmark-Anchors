@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0b1020">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>VIO ArUco SLAM – Phone</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="m">
+<header class="top">
+  <h1>VIO-SLAM</h1>
+  <span id="mode" class="badge INIT">INIT</span>
+  <span class="stat"><b id="conn">…</b></span>
+  <span class="stat">lat <b id="lat">–</b>ms</span>
+  <span class="stat">tx <b id="txfps">0</b>fps</span>
+  <span class="stat">IMU <b id="imuhz">0</b>Hz</span>
+  <span class="sp"></span>
+  <a href="/?desktop=1" class="stat">Laptop view ↗</a>
+</header>
+<div class="m-main">
+  <div class="m-cam">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="ov" class="ov"></canvas>
+    <div class="m-hud" id="hud">Tap <b>Start</b> to stream camera + IMU</div>
+  </div>
+  <div class="m-map">
+    <div class="canvas-wrap" style="position:absolute;inset:0"><canvas id="map"></canvas></div>
+    <div class="map-tools"><button id="b-view">Top</button><button id="b-follow" class="on">Follow</button></div>
+    <div class="m-metrics" id="mm"></div>
+  </div>
+</div>
+<div class="m-controls">
+  <button id="b-start" class="good wide">▶ Start</button>
+  <button id="b-flip">⇄ Flip cam</button>
+  <button id="b-wp">⚑ Waypoint</button>
+  <button id="b-save">💾 Save map</button>
+  <button id="b-reloc">⌖ Relocalise</button>
+  <button id="b-imu">◎ IMU bias</button>
+  <button id="b-rec">● Rec</button>
+  <button id="b-reset">⟲ Reset</button>
+  <label class="stat" style="grid-column:span 4;display:flex;gap:6px;align-items:center">
+    <input type="checkbox" id="inv"> invert accelerometer sign (iOS Safari reports −g)
+    <span class="sp" style="flex:1"></span> jpeg <select id="q"><option value="0.5">0.5</option><option value="0.65" selected>0.65</option><option value="0.8">0.8</option></select>
+  </label>
+</div>
+<script src="/static/js/store.js"></script>
+<script src="/static/js/map3d.js"></script>
+<script src="/static/js/mobile.js"></script>
+</body>
+</html>

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VIO ArUco SLAM – Mission Control</title>
+<link rel="stylesheet" href="/static/css/app.css">
+<script>
+  // auto-select the phone UI on small touch screens (header toggle overrides)
+  if (matchMedia('(max-width: 700px) and (pointer: coarse)').matches && !location.search.includes('desktop'))
+    location.replace('/mobile');
+</script>
+</head>
+<body>
+<header class="top">
+  <h1>IE415 · Visual–Inertial SLAM with ArUco Anchors</h1>
+  <span id="mode" class="badge INIT">INIT</span>
+  <span id="src" class="badge">idle</span>
+  <span class="stat">conn <b id="conn">–</b></span>
+  <span class="stat">phone <b id="phone">–</b></span>
+  <span class="stat">FPS <b id="fps">–</b></span>
+  <span class="stat">proc <b id="proc">–</b> ms</span>
+  <span class="stat">latency <b id="lat">–</b> ms</span>
+  <span class="stat">IMU <b id="imuhz">–</b> Hz</span>
+  <span class="stat">sync RTT <b id="clk">–</b> ms</span>
+  <span id="rec" class="badge" style="display:none;color:var(--red);border-color:var(--red)">● REC</span>
+  <span class="sp"></span>
+  <button onclick="openModal('m-qr')">📱 Pair phone</button>
+  <button onclick="openModal('m-markers')">▣ Markers</button>
+  <button onclick="openModal('m-calib'); refreshCalib()">⚙ Calibration · Map · Data</button>
+  <a href="/mobile" class="stat" title="switch to phone layout">Mobile view ↗</a>
+</header>
+
+<main class="dash">
+  <section class="panel map">
+    <h2>3-D room map & trajectories <span class="sp"></span><span id="trajinfo" class="muted" style="text-transform:none"></span></h2>
+    <div class="canvas-wrap">
+      <canvas id="map"></canvas>
+      <div class="map-tools">
+        <button data-v="3d" class="on">3D orbit</button><button data-v="top">Top-down</button>
+        <button id="b-follow">Follow</button><button id="b-fit">Fit</button>
+        <button id="b-base" class="on">VIO baseline</button><button id="b-gt" class="on">Ground truth</button>
+        <button id="b-rays" class="on">Rays</button>
+      </div>
+      <div class="legend">
+        <span><i style="border-color:var(--green)"></i>ArUco-SLAM</span>
+        <span><i style="border-color:var(--amber)"></i>SLAM (VIO-only segment)</span>
+        <span><i style="border-color:var(--red);border-top-style:dashed"></i>VIO-only baseline</span>
+        <span><i style="border-color:#c8d2e6;border-top-style:dotted"></i>ground truth</span>
+        <span style="color:var(--amber)">◯ loop closure</span><span style="color:var(--violet)">● waypoint</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="side">
+    <section class="panel">
+      <h2>Live annotated camera <span class="sp"></span><span id="vo" class="muted" style="text-transform:none"></span></h2>
+      <div class="video"><img id="feed" alt=""><div id="feedph" class="ph">No video yet.<br>Pair the phone (📱) or run an experiment below.</div></div>
+    </section>
+    <section class="panel" style="flex:1">
+      <h2>Section 9 · evaluation metrics <span class="sp"></span><span id="gtsrc" class="muted" style="text-transform:none"></span></h2>
+      <div class="body"><div class="tiles" id="tiles"></div>
+        <div class="row" style="margin-top:8px">
+          <a href="/api/export/report.csv"><button>⬇ Report CSV</button></a>
+          <a href="/api/export/trajectory.csv"><button>⬇ Trajectory CSV</button></a>
+          <a href="/api/export/map.json"><button>⬇ Map JSON</button></a>
+        </div>
+      </div>
+    </section>
+    <section class="panel" style="max-height:28%">
+      <h2>Events</h2><div class="body events" id="events"></div>
+    </section>
+  </div>
+
+  <div class="bottom">
+    <section class="panel">
+      <h2>Section 8 · experiments & recording <span class="sp"></span>
+        <select id="speed" title="playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <button class="danger" onclick="api('/api/experiments/stop',{})">■ Stop</button></h2>
+      <div class="body">
+        <div class="exp-grid" id="exps"></div>
+        <div class="progress" style="margin:8px 0"><div id="prog"></div></div>
+        <div class="row">
+          <button id="b-rec" onclick="toggleRec()">● Start recording</button>
+          <button onclick="cmd('waypoint')">⚑ Waypoint</button>
+          <button onclick="cmd('save_map')">💾 Save map</button>
+          <button onclick="cmd('reloc')">⌖ Relocalise on map</button>
+          <button onclick="cmd('reset')">⟲ Reset</button>
+        </div>
+        <div id="results"></div>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>Live error  e<sub>p</sub>(k) = ‖p<sub>est</sub> − p<sub>gt</sub>‖ <span class="sp"></span></h2>
+      <div class="canvas-wrap" style="min-height:120px"><canvas id="errchart"></canvas></div>
+      <h2>IMU (body frame)</h2>
+      <div class="canvas-wrap" style="min-height:100px"><canvas id="imuchart"></canvas></div>
+    </section>
+  </div>
+</main>
+
+<!-- QR pairing -->
+<div class="modal" id="m-qr"><div class="box" style="max-width:480px">
+  <h3>Pair your phone <span class="sp"></span><button onclick="closeModal('m-qr')">✕</button></h3>
+  <div class="content" style="text-align:center">
+    <img src="/api/qr.png" style="width:260px;background:#fff;border-radius:8px" alt="QR">
+    <p><code id="qrurl"></code></p>
+    <ol class="hint" style="text-align:left">
+      <li>Phone and laptop on the <b>same Wi-Fi</b> (or the laptop's hotspot).</li>
+      <li>Scan the code, tap <i>Advanced → Proceed</i> on the certificate warning (self-signed, local only).</li>
+      <li>Tap <b>Start</b> on the phone and allow camera + motion sensors.</li>
+      <li>Hold the phone upright (portrait), rear camera facing the markers. Start in front of marker <b>ID 0</b>.</li>
+    </ol>
+  </div></div></div>
+
+<!-- markers -->
+<div class="modal" id="m-markers"><div class="box">
+  <h3>ArUco targets (DICT_4X4_50) <span class="sp"></span><button onclick="closeModal('m-markers')">✕</button></h3>
+  <div class="content">
+    <p class="hint">Print: <a href="/api/markers/sheet.png" target="_blank">A4 sheet IDs 0–7 (5 cm)</a> or run <code>python tools/generate_markers_pdf.py</code> for 15 cm markers.
+      Print at 100 % and measure the black square — enter it as <b>marker size</b> in Calibration.
+      Quick test: click a marker to show it full-screen here, measure it on the screen with a ruler, and point the phone at the laptop.</p>
+    <div class="markers-grid" id="mgrid"></div>
+  </div></div></div>
+<div class="fullmarker" id="fullmarker" onclick="this.classList.remove('open')"><img id="fullimg" alt=""><p id="fulltxt"></p></div>
+
+<!-- calibration / map / dataset -->
+<div class="modal" id="m-calib"><div class="box">
+  <h3>Calibration · map · datasets <span class="sp"></span><button onclick="closeModal('m-calib')">✕</button></h3>
+  <div class="content">
+    <fieldset><legend>Camera intrinsics K (pinhole) & marker</legend>
+      <div class="row">Marker size (black square) <input id="c-ms" type="number" step="0.001"> m
+        <span class="hint">source: <b id="c-src"></b> <span id="c-rms"></span></span></div>
+      <div class="row">Resolution <input id="c-w" type="number"> × <input id="c-h" type="number">
+        f<sub>x</sub> <input id="c-fx" type="number" step="0.1"> f<sub>y</sub> <input id="c-fy" type="number" step="0.1">
+        c<sub>x</sub> <input id="c-cx" type="number" step="0.1"> c<sub>y</sub> <input id="c-cy" type="number" step="0.1"></div>
+      <div class="row"><button class="primary" onclick="saveCalib()">Save</button>
+        <button onclick="saveCalib(true)">Use FOV default</button> ratio <input id="c-ratio" type="number" step="0.01" value="0.78">
+        <span class="hint">default: f = ratio · max(w,h); K rescales automatically to the stream resolution</span></div>
+      <div class="hint" id="c-k"></div>
+    </fieldset>
+    <fieldset><legend>Checkerboard calibration (cv2.calibrateCamera)</legend>
+      <div class="row">Inner corners <input id="cb-c" type="number" value="9"> × <input id="cb-r" type="number" value="6">
+        square <input id="cb-s" type="number" step="0.001" value="0.025"> m
+        <button onclick="cbStart()">Start capture</button><button class="primary" onclick="cbCompute()">Compute</button>
+        <span id="cb-st" class="hint"></span></div>
+      <div class="hint">The board page is the last page of <code>tools/generate_markers_pdf.py</code>. Stream from the phone and show the board from ~15 varied angles.</div>
+    </fieldset>
+    <fieldset><legend>IMU bias (phone still for 3 s)</legend>
+      <div class="row"><button onclick="imuCalib()">Calibrate IMU bias</button><span id="imu-st" class="hint"></span></div>
+    </fieldset>
+    <fieldset><legend>Ground-truth waypoints (surveyed floor marks, world frame of marker 0, metres)</legend>
+      <textarea id="wps" rows="3" style="width:100%" placeholder="[[0,-1.3,2.0],[1.5,-1.3,2.0],[1.5,-1.3,3.5],[0,-1.3,3.5]]"></textarea>
+      <div class="row"><button onclick="saveWps()">Save waypoints</button>
+        <span class="hint">Each tap on <b>Waypoint</b> logs the next point; errors are measured in the floor plane (x, z).</span></div>
+      <div class="row">Floor height for the 3-D grid <input id="floor" type="number" step="0.05" value="-1.3"> m (relative to the anchor centre)</div>
+    </fieldset>
+    <fieldset><legend>Marker maps (relocalisation)</legend>
+      <div class="row"><input id="mapname" value="room_map"><button onclick="cmd('save_map',{name:val('mapname')})">Save current map</button></div>
+      <div id="maps"></div>
+    </fieldset>
+    <fieldset><legend>Recorded datasets (replay through the same pipeline)</legend><div id="dsets"></div></fieldset>
+  </div></div></div>
+
+<script src="/static/js/store.js"></script>
+<script src="/static/js/map3d.js"></script>
+<script src="/static/js/dashboard.js"></script>
+</body>
+</html>

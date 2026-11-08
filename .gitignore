@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node
+node_modules/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Build files
+dist/
+build/
+
+# Project-specific
+backend/certs/
+backend/app/storage/datasets/run_*
+backend/app/storage/results/*.csv
+backend/app/storage/calibration.json
