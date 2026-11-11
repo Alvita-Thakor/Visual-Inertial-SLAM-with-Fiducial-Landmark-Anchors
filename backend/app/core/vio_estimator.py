@@ -27,6 +27,7 @@ Two instances are run on identical inputs:
 import cv2
 import numpy as np
 
+from .imu_tools import StepDetector
 from .se3 import make_T, project_to_SO3, so3_exp, so3_log, twist_angle
 
 
@@ -182,8 +183,13 @@ class VisualOdometry:
 
 
 class VIOEstimator:
-    def __init__(self, R_C_I, name="vio", tau=30.0, rot_blend=0.2, gyro_bias_gain=0.005):
+    def __init__(self, R_C_I, name="vio", speed_source="imu", step_length=0.65, tau=30.0, rot_blend=0.2, gyro_bias_gain=0.005):
         self.name = name
+        # "imu": scale from integrated accelerometer (ideal / simulated IMU)
+        # "pdr": scale from step detection (real phones: a 0.1 m/s^2-quantised, 60 Hz
+        #        accelerometer cannot be double-integrated; hand jitter makes no steps)
+        self.speed_source = speed_source
+        self.step_length = step_length
         self.tau = tau
         self.tau_z = 1.0
         self.rot_blend = rot_blend
@@ -209,6 +215,8 @@ class VIOEstimator:
         self.stationary = True
         self.distance = 0.0
         self._init_acc = []
+        self.steps = StepDetector(step_length=self.step_length, thr=0.3)
+        self._heading = None
 
     # ---- pose helpers -----------------------------------------------------
     @property
@@ -240,6 +248,14 @@ class VIOEstimator:
         self.R = project_to_SO3(so3_exp(yaw * u) @ self.R)
         self.p = T_W_C[:3, 3].copy()
 
+    def relevel(self, acc_body):
+        """Rotate the attitude minimally so the measured gravity direction (body
+        frame) maps onto world 'up' - used when the gyro axis order gets resolved."""
+        if self.f_up is None:
+            return
+        from .se3 import rot_between
+        self.R = project_to_SO3(rot_between(self.R @ np.asarray(acc_body, float), self.up_W) @ self.R)
+
     def apply_alignment(self, A):
         """Re-express the state in a new world frame:  new_T_old = A."""
         Ar, At = A[:3, :3], A[:3, 3]
@@ -263,8 +279,12 @@ class VIOEstimator:
                 self._init_acc.append(s[1])
             if imu:
                 self.last_t = imu[-1][0]
-            if len(self._init_acc) >= 8:
-                self.f_up = self.R @ (np.mean(self._init_acc, axis=0) - self.ba)
+            # initialise gravity from a quiet window (the phone may still be moving
+            # right after 'Start'); give up waiting after ~1 s of samples
+            last = np.array(self._init_acc[-8:])
+            quiet = len(last) == 8 and np.linalg.norm(last, axis=1).std() < 0.15
+            if quiet or len(self._init_acc) >= 60:
+                self.f_up = self.R @ (np.mean(last, axis=0) - self.ba)
             return {"stationary": True, "speed": 0.0}
 
         R0, p0 = self.R.copy(), self.p.copy()
@@ -275,6 +295,7 @@ class VIOEstimator:
             self.last_t = t
             accs.append(a)
             gyrs.append(w)
+            self.steps.feed(t, a)
             if dt <= 0:
                 continue
             a_W = self.R @ (a - self.ba) - self.f_up
@@ -292,7 +313,15 @@ class VIOEstimator:
             fm = np.mean(accs, axis=0) - self.ba
             if abs(np.linalg.norm(fm) - np.linalg.norm(self.f_up)) < 0.5:
                 e = np.cross(fm / np.linalg.norm(fm), self.R.T @ self.up_W)
-                self.R = self.R @ so3_exp(self.tilt_gain * e * (imu[-1][0] - imu[0][0]))
+                # quiet = |a| steady AND equal to g AND hardly rotating; a smooth walking
+                # acceleration can keep |a| steady, so all three are needed
+                an_q = np.linalg.norm(np.array(accs), axis=1)
+                quiet = (len(accs) >= 3 and an_q.std() < 0.1
+                         and abs(np.linalg.norm(fm) - np.linalg.norm(self.f_up)) < 0.15
+                         and np.linalg.norm(np.mean(gyrs, axis=0) - self.bg) < 0.1)
+                # quiet phone: |a| measures gravity alone -> correct tilt fast (~1 s)
+                gain = 1.0 if (quiet and self.speed_source == "pdr") else self.tilt_gain
+                self.R = self.R @ so3_exp(gain * e * (imu[-1][0] - imu[0][0]))
 
         # zero-velocity detection (phone held still)
         if len(accs) >= 3:
@@ -302,6 +331,10 @@ class VIOEstimator:
         if self.stationary and vo.get("median_flow", 0.0) < 0.6:
             self.v[:] = 0.0
             dp_imu[:] = 0.0
+            # online gyro-bias estimate, only when truly at rest (on a table, not hand-held:
+            # a hand-held phone rotates slowly and that would be mistaken for bias)
+            if not getattr(self, "_strict", True) or (an.std() < 0.07 and wn.mean() < 0.025):
+                self.bg += 0.1 * (np.mean(gyrs, axis=0) - self.bg)
 
         # visual rotation: complementary blend + slow gyro-bias estimation
         # (only with real parallax: E is degenerate under pure rotation)
@@ -331,7 +364,36 @@ class VIOEstimator:
             self.v *= 0.7
         else:
             dp = dp_imu
+        if self.speed_source == "pdr":
+            dp = self._pdr_step(R0, vo, t_frame, imu)
         self.R = project_to_SO3(self.R)   # keep W_R_I a proper rotation
         self.p = p0 + dp
         self.distance += float(np.linalg.norm(dp))
         return {"stationary": self.stationary, "speed": float(np.linalg.norm(self.v))}
+
+    def _pdr_step(self, R0, vo, t_frame, imu):
+        """Pedestrian dead-reckoning: horizontal displacement = step speed x dt along
+        the visual direction of motion (or the camera's forward axis), height constant."""
+        prev = getattr(self, "_prev_frame_t", None)
+        self._prev_frame_t = t_frame
+        frame_dt = 0.0 if prev is None else float(np.clip(t_frame - prev, 0.0, 0.3))
+        speed = self.steps.speed(self.last_t if self.last_t is not None else t_frame)
+        u = self.up_W
+
+        def horiz(d):
+            h = d - np.dot(d, u) * u
+            n = np.linalg.norm(h)
+            return h / n if n > 0.3 else None
+        # walking direction ~ camera axis when upright, ~ phone top edge when the
+        # camera looks at the floor; their sum is well defined at any pitch
+        R_WC = self.R @ self.R_I_C
+        fwd = horiz(R_WC[:, 2] - R_WC[:, 1])
+        d = horiz(R0 @ self.R_I_C @ vo["dir_c1"]) if vo.get("dir_valid") else None
+        if d is not None and fwd is not None and np.dot(d, fwd) < -0.3:
+            d = None                      # VO says 'backwards' while walking: distrust it
+        d = d if d is not None else (fwd if fwd is not None else self._heading)
+        if d is None:
+            return np.zeros(3)
+        self._heading = d if self._heading is None else             (0.7 * self._heading + 0.3 * d) / max(np.linalg.norm(0.7 * self._heading + 0.3 * d), 1e-9)
+        self.v = self._heading * speed
+        return self.v * frame_dt

@@ -63,8 +63,13 @@ function onMotion(e) {
   if (!a || a.x == null) return;
   const sgn = $('inv').checked ? -1 : 1, D = Math.PI / 180;
   const t = e.timeStamp > 0 ? e.timeStamp : performance.now();   // same clock as performance.now()
-  // W3C device frame: x right, y up (screen top), z out of screen. rotationRate: alpha=z, beta=x, gamma=y (deg/s)
-  const s = [t, sgn * a.x, sgn * a.y, sgn * a.z, (r?.beta || 0) * D, (r?.gamma || 0) * D, (r?.alpha || 0) * D];
+  // Device frame: x right, y up (screen top), z out of screen.  The W3C spec says
+  // rotationRate beta=x, gamma=y, alpha=z, but Chromium (Android) reports alpha=x,
+  // beta=y, gamma=z (verified on a recorded dataset).  The server re-checks the order
+  // against gravity (GyroAxisResolver) and corrects it if this guess is wrong.
+  const al = (r?.alpha || 0) * D, be = (r?.beta || 0) * D, ga = (r?.gamma || 0) * D;
+  const gyro = isIOS ? [be, ga, al] : [al, be, ga];
+  const s = [t, sgn * a.x, sgn * a.y, sgn * a.z, ...gyro];
   imuBatch.push(s); lastImu = s; imuCount++;
 }
 
@@ -122,7 +127,8 @@ setInterval(() => {
     const v = lastImu, vio = store.vio;
     $('hud').innerHTML = `acc  ${v.slice(1, 4).map(x => x.toFixed(2).padStart(6)).join(' ')} m/s²<br>` +
       `gyro ${v.slice(4, 7).map(x => x.toFixed(2).padStart(6)).join(' ')} rad/s<br>` +
-      (vio ? `|v| ${vio.speed} m/s ${vio.stationary ? '(still)' : ''} · σp ${vio.sigma_p} m<br>` : '') +
+      (vio ? `|v| ${vio.speed} m/s ${vio.stationary ? '(still)' : ''} · steps ${vio.steps ?? 0} · σp ${vio.sigma_p} m<br>` +
+             `gyro axes: ${vio.gyro_axes ? 'verified' : 'checking (tilt the phone once)'}<br>` : '') +
       (store.vo ? `KLT ${store.vo.tracked} · inl ${store.vo.inliers}` : '');
   }
 }, 1000);

@@ -199,7 +199,7 @@ class Hub:
                     mp.write_text(json.dumps(pipe_m.slam.map_dict(), indent=2))
                 map_dict = json.loads(mp.read_text())
             exp = await loop.run_in_executor(self.executor, lambda: Experiment(name))
-            pipe = SlamPipeline(sim_calibration(), ImuBiasCalibrator(), source=f"sim:{name}")
+            pipe = SlamPipeline(sim_calibration(), ImuBiasCalibrator(), source=f"sim:{name}", speed_source="imu")
             pipe.gt_landmarks = exp.gt_landmarks
             pipe.room = ROOM
             if map_dict:
@@ -403,6 +403,10 @@ async def api_set_calib(req: Request):
     c = hub.calib
     if "marker_size" in b:
         c.marker_size = float(b["marker_size"])
+    if b.get("step_length"):
+        c.step_length = float(b["step_length"])
+        for v in (hub.pipeline.vio_base, hub.pipeline.vio_slam):
+            v.step_length = v.steps.step_length = c.step_length
     if all(k in b and b[k] not in (None, "") for k in ("fx", "fy", "cx", "cy", "w", "h")):
         c.set_manual(b["w"], b["h"], b["fx"], b["fy"], b["cx"], b["cy"], b.get("dist"))
     if b.get("use_default"):

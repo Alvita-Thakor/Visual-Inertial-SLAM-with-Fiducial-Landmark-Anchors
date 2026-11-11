@@ -18,6 +18,7 @@ import numpy as np
 from .aruco_tracker import ArucoTracker
 from .calibration import CameraCalibration, CheckerboardCalibrator, ImuBiasCalibrator
 from .graph_slam import FrameNode, GraphSLAM
+from .imu_tools import GyroAxisResolver
 from .metrics import compute_metrics, error_series
 from .se3 import quat_xyzw
 from .vio_estimator import VIOEstimator, VisualOdometry
@@ -34,13 +35,19 @@ def _wp(f):
 
 
 class SlamPipeline:
-    def __init__(self, calib: CameraCalibration = None, imu_calib: ImuBiasCalibrator = None, source="idle"):
+    def __init__(self, calib: CameraCalibration = None, imu_calib: ImuBiasCalibrator = None, source="idle",
+                 speed_source="pdr", max_marker_id=9):
         self.calib = calib or CameraCalibration()
         self.imu_calib = imu_calib or ImuBiasCalibrator()
         self.tracker = ArucoTracker()
         self.vo = VisualOdometry()
-        self.vio_base = VIOEstimator(self.calib.R_C_I, "baseline")
-        self.vio_slam = VIOEstimator(self.calib.R_C_I, "slam")
+        self.speed_source = speed_source
+        sl = getattr(self.calib, "step_length", 0.65)
+        self.vio_base = VIOEstimator(self.calib.R_C_I, "baseline", speed_source=speed_source, step_length=sl)
+        self.vio_slam = VIOEstimator(self.calib.R_C_I, "slam", speed_source=speed_source, step_length=sl)
+        self.gyro_axes = GyroAxisResolver()
+        # only IDs we printed are accepted (texture can decode as random 4x4 IDs)
+        self.valid_ids = set(range(max_marker_id + 1))
         self.slam = GraphSLAM()
         self.checker = CheckerboardCalibrator()
         self.source = source
@@ -58,10 +65,13 @@ class SlamPipeline:
         self.vo.reset()
         for v in (self.vio_base, self.vio_slam):
             v.set_extrinsics(self.calib.R_C_I)
+            v.step_length = getattr(self.calib, "step_length", 0.65)
             v.reset()
             if self.imu_calib.calibrated:
                 v.set_biases(self.imu_calib.accel_bias, self.imu_calib.gyro_bias)
         self.tracker.reset_stats()
+        self.gyro_axes.reset()
+        self._seen = {}              # marker id -> consecutive frames detected
         self.frame_idx = 0
         self.last_t = None
         self.t0 = None
@@ -99,12 +109,29 @@ class SlamPipeline:
         dt = 0.0 if self.last_t is None else max(t - self.last_t, 1e-3)
         self.last_t = t
 
+        # resolve the browser's gyro axis order, then use the corrected samples
+        was_locked = self.gyro_axes.locked
+        for s_t, a, g in imu:
+            self.gyro_axes.feed(s_t, a, g)
+        if self.gyro_axes.locked and not was_locked and imu:
+            acc = np.mean([s[1] for s in imu], axis=0)
+            for v in (self.vio_base, self.vio_slam):
+                v.relevel(acc)
+        imu = [(s_t, a, self.gyro_axes.apply(g)) for s_t, a, g in imu]
         for _, a, g in imu:
             self.imu_calib.feed(a, g)
         if imu:
             self.last_imu = imu[-1]
 
-        dets = self.tracker.detect(gray, K, D, self.calib.marker_size)
+        raw = self.tracker.detect(gray, K, D, self.calib.marker_size, valid_ids=self.valid_ids)
+        # a marker not yet in the map must be seen in >= 2 of the last 4 frames before
+        # it can anchor the world or become a landmark (rejects one-frame false positives
+        # but tolerates flickering detections in poor light)
+        for d in raw:
+            self._seen.setdefault(d.id, deque(maxlen=4))
+        for i, q in self._seen.items():
+            q.append(i in {d.id for d in raw})
+        dets = [d for d in raw if d.id in self.slam.landmarks or sum(self._seen[d.id]) >= 2]
 
         # gyro rotation prior for VO parallax test:  C2_R_C1 = (C1_R_C2)^T
         R_prior = None
@@ -210,6 +237,8 @@ class SlamPipeline:
             "vio": {"speed": round(float(np.linalg.norm(self.vio_slam.v)), 3),
                     "ba": self.vio_slam.ba.round(4).tolist(), "bg": self.vio_slam.bg.round(5).tolist(),
                     "stationary": bool(self.vio_slam.stationary),
+                    "steps": self.vio_slam.steps.count, "speed_source": self.speed_source,
+                    "gyro_axes": self.gyro_axes.locked,
                     "sigma_p": round(float(np.sqrt(max(self.slam.P, 0))), 4)},
             "imu": None if self.last_imu is None else {
                 "acc": np.round(self.last_imu[1], 3).tolist(), "gyro": np.round(self.last_imu[2], 4).tolist()},

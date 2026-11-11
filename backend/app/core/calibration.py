@@ -33,6 +33,7 @@ class CameraCalibration:
         self.rms = None
         self.source = "default"
         self.camera = "rear"  # rear / front (camera-IMU extrinsics)
+        self.step_length = 0.65  # m, pedestrian dead-reckoning
 
     # ---- intrinsics -------------------------------------------------------
     def K_for(self, w, h):
@@ -66,7 +67,7 @@ class CameraCalibration:
             "fx": self.fx, "fy": self.fy, "cx": self.cx, "cy": self.cy,
             "dist": self.dist.tolist(), "marker_size": self.marker_size,
             "rms": self.rms, "source": self.source, "camera": self.camera,
-            "default_focal_ratio": self.default_focal_ratio,
+            "default_focal_ratio": self.default_focal_ratio, "step_length": self.step_length,
             "K_at": {"w": w, "h": h, "K": K.round(2).tolist()},
         }
 
@@ -79,6 +80,7 @@ class CameraCalibration:
         self.source = d.get("source", "default")
         self.camera = d.get("camera", "rear")
         self.default_focal_ratio = float(d.get("default_focal_ratio", 0.78))
+        self.step_length = float(d.get("step_length", 0.65))
         return self
 
     def save(self, path):

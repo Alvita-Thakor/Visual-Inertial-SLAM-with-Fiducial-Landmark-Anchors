@@ -134,7 +134,7 @@ document.querySelectorAll('.modal').forEach(m => m.addEventListener('click', e =
 
 async function refreshCalib() {
   const c = await api('/api/calibration'); const k = c.camera;
-  $('c-ms').value = k.marker_size; $('c-src').textContent = k.source;
+  $('c-ms').value = k.marker_size; $('c-step').value = k.step_length ?? 0.65; $('c-src').textContent = k.source;
   $('c-rms').textContent = k.rms ? `RMS ${k.rms.toFixed(3)} px` : '';
   const K = k.K_at.K;
   $('c-w').value = k.ref_w ?? k.K_at.w; $('c-h').value = k.ref_h ?? k.K_at.h;
@@ -151,7 +151,7 @@ async function refreshCalib() {
     <button onclick="api('/api/datasets/${d.name}/replay?speed=${val('speed')}',{});closeModal('m-calib')">▶ Replay</button></div>`).join('') || '<p class="hint">no datasets yet – use “Start recording” while the phone streams</p>';
 }
 async function saveCalib(useDefault) {
-  const b = { marker_size: +val('c-ms') };
+  const b = { marker_size: +val('c-ms'), step_length: +val('c-step') };
   if (useDefault) { b.use_default = true; b.focal_ratio = +val('c-ratio'); }
   else Object.assign(b, { w: +val('c-w'), h: +val('c-h'), fx: +val('c-fx'), fy: +val('c-fy'), cx: +val('c-cx'), cy: +val('c-cy') });
   await api('/api/calibration', b); toast('Calibration saved'); refreshCalib();

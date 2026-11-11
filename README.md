@@ -184,13 +184,13 @@ Room 4 × 5 m, 8 markers of 20 cm, 640×480 @ 15 fps, IMU 100 Hz with biases (b_
 
 | experiment | path (m) | VIO-only frames % | **ATE SLAM** | ATE VIO-only | end drift SLAM | end drift VIO | drift/m SLAM % | drift/m VIO % | loop residual → after PGO | reloc ms / err | marker det % | marker pos err |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| simple_path | 2.9 | 16 | **0.18** | 0.86 | 0.40 | 1.75 | 13.5 | 60.0 | 0.04 → 0.03 | – | 90 | 0.09 |
-| marker_loss | 6.2 | 54 | **0.37** | 1.48 | 0.21 | 4.30 | 3.4 | 69.8 | 2.87 → 0.23 | – | 47 | 0.19 |
-| closed_loop | 8.7 | 58 | **0.36** | 0.94 | 0.18 | 1.42 | 2.1 | 16.2 | 0.88 → 0.30 | – | 43 | 0.27 |
-| repeat_reloc | 1.8 | 10 | **0.23** | 2.45 | 0.22 | 4.57 | 12.5 | 260 | – | 2400 / 0.32 | 60 | 0.32 |
-| difficult_condition | 11.7 | 55 | **0.38** | 1.07 | 0.39 | 2.34 | 3.4 | 20.1 | 1.13 → 0.35 | – | 47 | 0.31 |
+| simple_path | 2.9 | 18 | **0.13** | 0.61 | 0.29 | 1.20 | 10.0 | 40.9 | 0.02 → 0.04 | – | 90 | 0.08 |
+| marker_loss | 6.2 | 55 | **0.46** | 1.65 | 0.20 | 4.54 | 3.3 | 73.7 | 3.12 → 0.27 | – | 47 | 0.21 |
+| closed_loop | 8.7 | 59 | **0.24** | 0.69 | 0.18 | 1.04 | 2.1 | 11.9 | 0.62 → 0.17 | – | 43 | 0.16 |
+| repeat_reloc | 1.8 | 10 | **0.21** | 2.13 | 0.20 | 3.95 | 11.2 | 225 | – | 2400 / 0.29 | 60 | 0.26 |
+| difficult_condition | 11.7 | 58 | **0.53** | 0.99 | 0.45 | 2.10 | 3.9 | 18.0 | 1.39 → 0.43 | – | 47 | 0.44 |
 
-The ArUco constraints reduce ATE **2.6–10×** and endpoint drift **4–20×** compared with VIO only. These numbers are from the simulator. Run the same experiments in your real room and report those too.
+The ArUco constraints reduce ATE **about 2–10×** and endpoint drift **about 4–20×** compared with VIO only. These numbers are from the simulator. Run the same experiments in your real room and report those too.
 
 ### Findings worth discussing in the report (we hit each of these while building it)
 1. **Single-marker orientation is weakly observable.** A 20 cm marker seen frontally at 3 m has about 11° of IPPE rotation error, while its translation is accurate to 5 mm. Because `p_cam = −R·t`, that becomes about 0.6 m of camera-position error. Fixes: gate the anchor on view geometry, level with gravity, and use multi-marker PnP with a gyro prior.
@@ -201,6 +201,21 @@ The ArUco constraints reduce ATE **2.6–10×** and endpoint drift **4–20×** 
 6. **Marker density sets observability.** In long marker-free stretches the error grows at about 25 % of distance. One loop closure removes the endpoint error, but cannot fully reshape the middle of the loop.
 
 ---
+
+### Real-phone test (dataset `run_20261108_163345`, Android Chrome, no markers)
+35 s: phone still on a table, picked up, small hand movements, then about 15 steps straight ahead.
+The first version, tuned only on simulated data, failed on it. These were the problems and the fixes:
+
+| Problem seen on real data | Fix |
+|---|---|
+| Random texture decoded as markers ID 17 / 37, so the world was anchored on noise | accept only printed IDs 0–9; a new marker must appear in ≥ 2 of the last 4 frames |
+| Chrome reports `rotationRate` as alpha = x, beta = y, gamma = z (not the W3C order), giving a 75° orientation error | `GyroAxisResolver` checks the 3 axis orders against gravity and locks the right one (0.9° error); the phone also sends Chrome order by default |
+| The accelerometer is quantised to 0.1 m/s² at 60 Hz, so double integration gave 242 m and up to 20 m/s | **pedestrian dead-reckoning**: step detection (15/15 steps, 0 false steps during hand motion) × step length, direction from VO / phone heading |
+| Gyro bias of about 0.6°/s while still | online bias estimate whenever the phone is truly at rest |
+| Wrong tilt after the pick-up made yaw look like curvature | re-level when the gyro order is verified, plus fast tilt correction while the phone is quiet |
+
+Result on that recording: **0.00 m** of movement while still or hand-held (was metres), **10.0 m** path for 15 steps (step length 0.65 m), and no height drift.
+The walk still shows an S-shape of about 1.8 m sideways that follows the phone's measured swing (−40° then +43°); markers correct this in real runs.
 
 ## 6. Interface overview (handout §7)
 
@@ -241,7 +256,7 @@ The ArUco constraints reduce ATE **2.6–10×** and endpoint drift **4–20×** 
 
 ## 8. Limitations and possible extensions
 
-- Scale during marker-free segments relies on the IMU; real phone accelerometers are noisier than the simulator.
+- On real phones, distance during marker-free segments comes from step counting × a fixed step length (set it in Calibration). Simulated runs use ideal IMU integration (`speed_source="imu"`).
 - The camera–IMU lever arm and time offset are not estimated. Rolling shutter is ignored.
 - PGO runs on the processing thread, which gives a hiccup of about 0.1–0.5 s at a loop closure.
 - Markers are assumed upright (used for gravity levelling). Set `vertical_markers=False` in `GraphSLAM` otherwise.

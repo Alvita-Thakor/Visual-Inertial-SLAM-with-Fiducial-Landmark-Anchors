@@ -304,7 +304,7 @@ class Experiment:
 def run_headless(name, pipeline=None, map_dict=None, verbose=True):
     from .pipeline import SlamPipeline
     exp = Experiment(name)
-    pipe = pipeline or SlamPipeline(sim_calibration(), source=f"sim:{name}")
+    pipe = pipeline or SlamPipeline(sim_calibration(), source=f"sim:{name}", speed_source="imu")
     pipe.gt_landmarks = exp.gt_landmarks
     if map_dict is not None:
         pipe.load_map(map_dict, reloc=True)
