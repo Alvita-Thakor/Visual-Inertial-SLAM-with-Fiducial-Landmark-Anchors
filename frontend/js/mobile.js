@@ -48,7 +48,7 @@ function drawOverlay() {
   const [iw, ih] = store.imageSize; const s = Math.min(w / iw, h / ih), ox = (w - iw * s) / 2, oy = (h - ih * s) / 2;
   for (const d of store.detections) {
     const role = store.roles[String(d.id)] || '';
-    g.strokeStyle = role === 'loop' ? '#ffbf47' : '#2ee59d'; g.lineWidth = 3; g.beginPath();
+    g.strokeStyle = role === 'loop' ? '#ffbf47' : (role === 'rejected' ? '#ff4d4d' : '#2ee59d'); g.lineWidth = 3; g.beginPath();
     d.corners.forEach(([x, y], i) => i ? g.lineTo(ox + x * s, oy + y * s) : g.moveTo(ox + x * s, oy + y * s));
     g.closePath(); g.stroke();
     const [x0, y0] = d.corners[0];

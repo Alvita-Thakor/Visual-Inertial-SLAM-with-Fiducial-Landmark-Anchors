@@ -81,8 +81,27 @@ class FrameNode:
 
 
 class GraphSLAM:
-    def __init__(self, anchor_id=0, loop_gap=15, max_keyframes=120, vertical_markers=True):
+    def __init__(self, anchor_id=0, loop_gap=15, max_keyframes=120, vertical_markers=True,
+                 robust_loops=True):
         self.anchor_id = anchor_id
+        # robust_loops=True  -> improved loop handling (added after the first real-room runs):
+        #   (a) chi-square gate: a marker measurement that disagrees with the prediction
+        #       by more than the combined uncertainty allows is rejected (unless the
+        #       disagreement persists, which means the estimate itself is off);
+        #   (b) a re-observation only counts as a loop closure after a real absence
+        #       (>= loop_min_s seconds AND >= loop_min_dist metres walked);
+        #   (c) after pose-graph optimisation, landmark variances come from their
+        #       observations instead of being forced down to 3 cm.
+        # robust_loops=False -> original behaviour (kept for the before/after comparison).
+        self.robust_loops = robust_loops
+        self.use_pgo = True             # False: loop closures logged but no pose-graph solve (ablation)
+        self.loop_min_s = 2.0
+        self.loop_min_dist = 1.0
+        self.gate_chi2 = 11.34          # chi-square, 3 dof, 99 %
+        self.gate_max_reject = 8        # accept anyway after this many consecutive rejections
+        self.gate_floor = 0.15          # m, unmodelled motion (body sway / turning) in the gate
+        self.gate_drift = 0.30          # m per m walked since the marker was last seen: drift of
+                                        # step-counting VIO measured in the real marker-loss runs
         # markers taped upright on walls => marker y-axis = world 'up' (gravity)
         self.vertical_markers = vertical_markers
         self.anchor_max_dist = 2.5
@@ -101,6 +120,9 @@ class GraphSLAM:
         self.reloc_error_m = None
         self.reloc_wall_ms = None
         self.loop_closures = []     # dicts: frame, id, residual_before, residual_after, ms
+        self.rejected = 0           # marker measurements rejected by the gate (frames)
+        self.rejected_loops = 0     # loop-closure candidates rejected by the gate
+        self._reject_streak = 0
         self.events = deque(maxlen=12)
         self.P = 0.0                # position variance of current camera (m^2)
         self.Pr = 0.0               # rotation variance (rad^2)
@@ -127,6 +149,41 @@ class GraphSLAM:
         self.reloc_mode = reloc
         self.reloc_start_t = None
         self._event(f"Map loaded: {len(self.landmarks)} markers - relocalisation mode")
+
+    def _frame_pos(self, idx):
+        """Position in self.frames of the frame with index idx (frames are stored in order)."""
+        if not self.frames:
+            return None
+        k = len(self.frames) - 1 - (self.frames[-1].idx - idx)
+        if 0 <= k < len(self.frames) and self.frames[k].idx == idx:
+            return k
+        return next((i for i, f in enumerate(self.frames) if f.idx == idx), None)
+
+    def _path_since(self, k):
+        """Estimated distance travelled from stored frame k to now."""
+        P = np.array([f.T[:3, 3] for f in self.frames[k:]])
+        return float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum()) if len(P) > 1 else 0.0
+
+    def _is_loop(self, d, frame):
+        """Re-observation of a known marker that qualifies as a loop closure."""
+        lm = self.landmarks[d.id]
+        if lm.last_seen < 0 or frame.idx - lm.last_seen < self.loop_gap:
+            return False
+        if not self.robust_loops:
+            return True
+        k = self._frame_pos(lm.last_seen)
+        if k is None:
+            return True
+        return (frame.t - self.frames[k].t >= self.loop_min_s) and (self._path_since(k) >= self.loop_min_dist)
+
+    def _marker_only_pos(self, dets, T_ref):
+        """Marker-only camera position with the current map (same estimator as the
+        measurement update: fused per-marker poses refined by multi-marker PnP)."""
+        meas = [self._meas_from(d, d.T_C_M, self.landmarks[d.id]) for d in dets]
+        T_m, _, _ = self._fuse(meas)
+        ref = self._pnp_refine(make_T(T_ref[:3, :3], T_m[:3, 3]), dets, T_ref[:3, :3],
+                               np.sqrt(self.Pr + 0.012 ** 2))
+        return ref[0][:3, 3] if ref is not None and ref[3] < 4.0 else T_m[:3, 3]
 
     def _event(self, msg):
         self.events.append({"t": time.strftime("%H:%M:%S"), "msg": msg})
@@ -324,6 +381,7 @@ class GraphSLAM:
 
         T = T_pred
         loop = False
+        rej_ids = set()
         if known:
             meas = [self._meas_from(d, d.T_C_M, self.landmarks[d.id]) for d in known]
             # gate gross outliers (flipped poses / false IDs) when more than one marker
@@ -344,10 +402,43 @@ class GraphSLAM:
             innov = T_meas[:3, 3] - T_pred[:3, 3]
             gaps = [frame.idx - self.landmarks[d.id].last_seen for d in known
                     if self.landmarks[d.id].last_seen >= 0]
-            reobs = [d for d in known if self.landmarks[d.id].last_seen >= 0
-                     and frame.idx - self.landmarks[d.id].last_seen >= self.loop_gap]
+            reobs = [d for d in known if self._is_loop(d, frame)]
             last_lc = self.loop_closures[-1]["frame"] if self.loop_closures else -10 ** 9
             loop = bool(reobs) and frame.idx - last_lc >= self.loop_gap
+            # chi-square gate on loop-closure candidates (robust mode only).  Ordinary
+            # frame-to-frame marker updates are not gated: the filter's P does not model
+            # the camera swinging around the walker's body in turns, so small, valid
+            # corrections would be rejected.  A loop closure triggers a pose-graph solve,
+            # so a wrong one is expensive; S gets a 15 cm floor for that unmodelled motion.
+            if self.robust_loops and loop:
+                k0 = self._frame_pos(min(self.landmarks[d.id].last_seen for d in reobs))
+                walked = self._path_since(k0) if k0 is not None else 0.0
+                S = np.eye(3) * (self.P + self.gate_floor ** 2 + (self.gate_drift * walked) ** 2) + C_meas
+                try:
+                    d2 = float(innov @ np.linalg.solve(S, innov))
+                except np.linalg.LinAlgError:
+                    d2 = 0.0
+                if d2 > self.gate_chi2 and self._reject_streak < self.gate_max_reject:
+                    rej_ids = {d.id for d in known}
+                    if self._reject_streak == 0:
+                        self._event(f"Rejected loop closure on {sorted(rej_ids)}: disagrees with prediction "
+                                    f"by {np.linalg.norm(innov):.2f} m (chi2 {d2:.0f} > {self.gate_chi2:.1f})")
+                        self.rejected_loops += 1
+                    self._reject_streak += 1
+                    self.rejected += 1
+                else:
+                    if self._reject_streak >= self.gate_max_reject:
+                        self._event(f"Accepted marker(s) {[d.id for d in known]} after "
+                                    f"{self._reject_streak} rejected frames (persistent disagreement)")
+                    self._reject_streak = 0
+        if rej_ids:
+            for d in known:
+                roles[d.id] = "rejected"
+            known = []
+            loop = False
+            frame.mode = "VIO_ONLY"
+            self._vel_hist.clear()
+        elif known:
             # Kalman update with the full 3x3 PnP position covariance: depth along
             # the optical axis is far better determined than the lateral position
             P3 = np.eye(3) * self.P
@@ -375,13 +466,19 @@ class GraphSLAM:
                 self.frames.append(frame)
                 start = min(self.landmarks[d.id].last_seen for d in reobs)
                 t0 = time.perf_counter()
-                after = self.optimize_window(start)
+                after_raw = self.optimize_window(start) if self.use_pgo else None
                 ms = (time.perf_counter() - t0) * 1000.0
                 self.last_opt_ms = ms
                 T = self.frames[-1].T
                 self.frames.pop()
+                # residual after optimisation, measured against the SAME kind of reference
+                # as the residual before (marker-only pose from the refined multi-marker PnP,
+                # now with the optimised map).  The original code compared against the raw
+                # single-marker pose instead, which made 'after' look worse than it was.
+                after = float(np.linalg.norm(T[:3, 3] - self._marker_only_pos(known, T)))
                 lc = {"frame": frame.idx, "ids": [d.id for d in reobs], "residual": residual,
-                      "residual_after": after, "gap_frames": int(max(gaps) if gaps else 0), "opt_ms": ms}
+                      "residual_after": after, "residual_after_raw": after_raw,
+                      "gap_frames": int(max(gaps) if gaps else 0), "opt_ms": ms}
                 self.loop_closures.append(lc)
                 self._event(f"LOOP CLOSURE #{len(self.loop_closures)} on marker {lc['ids']}: "
                             f"residual {residual:.3f} m -> {after:.3f} m, PGO {ms:.0f} ms")
@@ -416,13 +513,13 @@ class GraphSLAM:
                 lm.var_p *= (1 - k)
                 lm.var_r *= (1 - kr)
         for d in dets:
-            if d.id in self.landmarks:
+            if d.id in self.landmarks and d.id not in rej_ids:
                 lm = self.landmarks[d.id]
                 if lm.last_seen != frame.idx:
                     lm.n_obs += 1
                 lm.last_seen = frame.idx
 
-        frame.obs = [(d.id, d.T_C_M, d.sigma_p, d.sigma_r) for d in dets]
+        frame.obs = [(d.id, d.T_C_M, d.sigma_p, d.sigma_r) for d in dets if d.id not in rej_ids]
         frame.T = T
         self.frames.append(frame)
         vio_slam.set_camera_pose_4dof(T)
@@ -482,6 +579,7 @@ class GraphSLAM:
 
         # --- marker factors
         free_ids = []
+        info_p, info_r = {}, {}         # per-landmark information from window observations
         o_pose, o_lm, o_fixed, Or, Ot, owr, owt = [], [], [], [], [], [], []
         for j, i in enumerate(kf):
             for (mid, T_C_M, sp, sr) in win[i].obs:
@@ -490,6 +588,9 @@ class GraphSLAM:
                     continue
                 if not lm.fixed and mid not in free_ids:
                     free_ids.append(mid)
+                if not lm.fixed:
+                    info_p[mid] = info_p.get(mid, 0.0) + 1.0 / (sp ** 2 + 0.05 ** 2)
+                    info_r[mid] = info_r.get(mid, 0.0) + 1.0 / (sr ** 2 + 0.02 ** 2)
                 o_pose.append(j)
                 o_lm.append(free_ids.index(mid) if not lm.fixed else 0)
                 o_fixed.append(lm.T if lm.fixed else None)
@@ -576,26 +677,43 @@ class GraphSLAM:
         Y = sol.x[6 * Nk:].reshape(Nl, 6)
 
         # write back: keyframes exactly, in-between frames by interpolated correction
+        # The correction of each keyframe is split into a rotation about the frame's own
+        # position (dR) and a shift of that position (dp), and both are interpolated.
+        # (Interpolating the world-frame correction C = T_new * T_old^-1 instead rotates
+        # in-between frames about the room origin, which threw the frames just before a
+        # loop closure up to ~1 m sideways in the real runs.)
         old_T = [f.T.copy() for f in win]
         new_kf = [make_T(so3_exp(X[j, :3]), X[j, 3:]) for j in range(Nk)]
-        corr = [new_kf[j] @ inv_T(old_T[kf[j]]) for j in range(Nk)]
+        dR = [new_kf[j][:3, :3] @ old_T[kf[j]][:3, :3].T for j in range(Nk)]
+        dp = [new_kf[j][:3, 3] - old_T[kf[j]][:3, 3] for j in range(Nk)]
         for j in range(Nk):
             a = kf[j]
             win[a].T = new_kf[j]
             if j + 1 < Nk:
                 b = kf[j + 1]
-                ca, cb = corr[j], corr[j + 1]
-                dr = so3_log(ca[:3, :3].T @ cb[:3, :3])
+                # the newest frame was just moved by its marker measurement, so its
+                # correction says nothing about the odometry before it: frames between the
+                # last regular keyframe and it keep the previous keyframe's correction
+                last = b == n - 1
+                dr = np.zeros(3) if last else so3_log(dR[j].T @ dR[j + 1])
                 for i in range(a + 1, b):
-                    u = (i - a) / (b - a)
-                    C = make_T(ca[:3, :3] @ so3_exp(u * dr), (1 - u) * ca[:3, 3] + u * cb[:3, 3])
-                    win[i].T = C @ old_T[i]
+                    u = 0.0 if last else (i - a) / (b - a)
+                    Ri = dR[j] @ so3_exp(u * dr)
+                    win[i].T = make_T(Ri @ old_T[i][:3, :3], old_T[i][:3, 3] + (1 - u) * dp[j] + u * dp[j + 1])
         for l, mid in enumerate(free_ids):
             lm = self.landmarks[mid]
             lm.T = make_T(so3_exp(Y[l, :3]), Y[l, 3:])
-            lm.var_p = min(lm.var_p, 0.03 ** 2)
-            lm.var_r = min(lm.var_r, 0.03 ** 2)
-        self.P = min(self.P, 0.02 ** 2)
+            if self.robust_loops:
+                # variance from the landmark's own observations in the window (each with
+                # its PnP std plus a 5 cm / 0.02 rad pose floor); a marker that was only
+                # seen from far away therefore stays uncertain instead of being trusted
+                lm.var_p = min(lm.var_p, 1.0 / info_p[mid]) if info_p.get(mid) else lm.var_p
+                lm.var_r = min(lm.var_r, 1.0 / info_r[mid]) if info_r.get(mid) else lm.var_r
+            else:
+                lm.var_p = min(lm.var_p, 0.03 ** 2)
+                lm.var_r = min(lm.var_r, 0.03 ** 2)
+        if not self.robust_loops:
+            self.P = min(self.P, 0.02 ** 2)
         self.rev += 1
 
         # residual after: last pose vs marker-only pose

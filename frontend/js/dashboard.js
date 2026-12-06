@@ -84,6 +84,7 @@ function renderTiles() {
     ['marker pos err', m.marker_pos_err, 'm'], ['marker rot err', m.marker_rot_err, '°', '', 1],
     ['VIO-only frames', m.vio_only_fraction, '%', '', 1], ['path length', m.path_length_gt ?? m.path_length_est, 'm', '', 2],
     ['landmarks', m.landmarks, '', '', 0], ['FPS', m.fps, '', '', 1],
+    ['rejected loops', m.rejected_loops, '', '', 0], ['rejected marker frames', m.rejected_marker_frames, '', '', 0],
   ];
   $('tiles').innerHTML = T.map(([k, v, u, c, d]) => `<div class="tile ${c || ''}"><div class="k">${k}</div><div class="v">${fmt(v, d ?? 3)} <small>${u}</small></div></div>`).join('');
 }

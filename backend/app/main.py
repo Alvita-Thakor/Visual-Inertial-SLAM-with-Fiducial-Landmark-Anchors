@@ -160,6 +160,7 @@ class Hub:
                 continue
             t_ms, jpeg, _ = self.latest
             self.latest = None
+            self.last_frame_t_ms = t_ms
             t = t_ms / 1000.0
             t0 = self.last_proc_t if self.last_proc_t is not None else t - 0.1
             samples = self.imu.extract(t0, t)
@@ -292,7 +293,10 @@ class Hub:
             p.request_waypoint(pt)
             idx = p.waypoint_idx
             surveyed = self.waypoints[idx - 1] if pt is None and 0 < idx <= len(self.waypoints) else pt
-            self.recorder.add_waypoint(self.latest[0] if self.latest else 0.0, surveyed)
+            # timestamp of the frame being processed (self.latest is cleared once a frame is
+            # taken for processing, which used to make these timestamps 0.000)
+            t_wp = self.latest[0] if self.latest else getattr(self, "last_frame_t_ms", 0.0)
+            self.recorder.add_waypoint(t_wp, surveyed)
         elif cmd == "save_map":
             name = args.get("name") or "room_map"
             (MAPS / f"{name}.json").write_text(json.dumps(p.slam.map_dict(), indent=2))

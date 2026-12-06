@@ -55,11 +55,13 @@ def recover_pose(E, a, b, K, mask):
     return best
 
 
-def gyro_aided_direction(a, b, K, R, iters=120, thr=4e-3, rng=np.random.default_rng(0)):
+def gyro_aided_direction(a, b, K, R, iters=120, thr=4e-3, rng=None):
     """Translation direction with the rotation known from the gyro.
     Epipolar constraint x2^T [t]x R x1 = 0  <=>  t . (R x1 x x2) = 0, i.e. t is
     orthogonal to every m_n = R x1_n x x2_n.  2-point RANSAC: t = m_i x m_j.
     Returns (camera-2 centre direction in C1, inliers) or None."""
+    if rng is None:
+        rng = np.random.default_rng(0)
     Ki = np.linalg.inv(K)
     x1 = (Ki @ np.c_[a, np.ones(len(a))].T).T
     x2 = (Ki @ np.c_[b, np.ones(len(b))].T).T
@@ -104,6 +106,9 @@ class VisualOdometry:
     def reset(self):
         self.prev_gray = None
         self.prev_pts = None
+        # own RANSAC generator, re-seeded on every reset, so that replaying a
+        # dataset gives exactly the same result every time (repeatable numbers)
+        self.rng = np.random.default_rng(0)
 
     def _detect(self, gray):
         pts = cv2.goodFeaturesToTrack(gray, self.max_corners, 0.01, 8, blockSize=7)
@@ -142,7 +147,7 @@ class VisualOdometry:
             if res["median_flow"] > 0.3:
                 # (a) gyro-aided 2-point RANSAC: robust on planar walls, uses the IMU rotation
                 if R_c2c1_prior is not None and res["parallax"] > 1.0:
-                    d = gyro_aided_direction(a, b, K, R_c2c1_prior)
+                    d = gyro_aided_direction(a, b, K, R_c2c1_prior, rng=self.rng)
                     if d is not None:
                         res["dir_c1"], res["inliers"] = d
                         res["dir_valid"] = True

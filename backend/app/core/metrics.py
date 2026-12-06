@@ -40,6 +40,8 @@ def compute_metrics(slam, tracker=None, gt_landmarks=None, perf=None):
         "reloc_error_m": slam.reloc_error_m,
         "detection_rate": tracker.detection_rate() if tracker else None,
         "rejected_detections": tracker.n_rejected if tracker else None,
+        "rejected_marker_frames": getattr(slam, "rejected", 0),
+        "rejected_loops": getattr(slam, "rejected_loops", 0),
     }
     if frames:
         P = np.array([f.T[:3, 3] for f in frames])
@@ -131,7 +133,7 @@ def trajectory_csv(slam):
 SUMMARY_FIELDS = ["experiment", "frames", "path_length_gt", "path_length_est", "ate_slam", "ate_base",
                   "end_drift_slam", "end_drift_base", "drift_pct_slam", "drift_pct_base",
                   "rot_err_slam", "rot_err_base", "loop_closures", "loop_residual_mean",
-                  "loop_residual_after", "reloc_time_ms", "reloc_error_m", "detection_rate",
+                  "loop_residual_after", "rejected_loops", "reloc_time_ms", "reloc_error_m", "detection_rate",
                   "marker_pos_err", "marker_rot_err", "vio_only_fraction", "fps", "proc_ms"]
 
 

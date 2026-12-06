@@ -123,7 +123,7 @@ class ArucoTracker:
         for d in dets:
             pts = d.corners.astype(np.int32).reshape(-1, 1, 2)
             role = roles.get(d.id, "")
-            col = (0, 255, 0) if role != "loop" else (255, 200, 0)
+            col = (255, 200, 0) if role == "loop" else ((0, 0, 255) if role == "rejected" else (0, 255, 0))
             cv2.polylines(img, [pts], True, col, 2, cv2.LINE_AA)
             rvec, _ = cv2.Rodrigues(d.T_C_M[:3, :3])
             try:
