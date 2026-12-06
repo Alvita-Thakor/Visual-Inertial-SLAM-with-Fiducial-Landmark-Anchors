@@ -209,7 +209,7 @@ Full analysis: the technical report. Every number below is an offline replay of 
 
 Layout A: markers 0 (1.3, 0), 3 (2.3, 0), 1 (4.7, 1.5), 2 (4.7, 3.2), 4 (3.4, 6.5), 5 (0, 3.0), 6 (0, 5.0). Layout B: 0, 3 and 6 (4.05, 0) on the front wall; 1, 2 and 4 (4.7, 4.95) on the right wall. Coordinates in metres from the front-left room corner (x along the front wall, z into the room); the system frame W has x shifted so that marker 0 is at x = 0.
 
-Main findings: loop closure on the anchor cuts the start-to-end gap 2.5–4× in every loop experiment; markers in view improve tracking about 3× (Exp 2, spot B); landmarks seen once, alone and from ≥ 2.5 m are mapped 0.6–2.8 m off and then degrade the middle of a loop (Exp 3 mid-loop ATE 1.06 m vs 0.73 m VIO-only).
+Main findings: loop closure on the anchor cuts the start-to-end gap 2.4–13× in every loop experiment; markers in view improve tracking about 3× (Exp 2, spot B); landmarks seen once, alone and from ≥ 2.5 m are mapped 0.6–2.8 m off and then degrade the middle of a loop (Exp 3 mid-loop ATE 1.06 m vs 0.73 m VIO-only).
 
 Excluded runs: `run_20261206_181420/181550/181845` (the phone's "invert accelerometer" box was ticked by mistake) and `run_20261206_220620` (gyro recorded turns with the opposite sign; one tap missing).
 
